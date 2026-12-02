@@ -1171,7 +1171,7 @@ fn resolve_wasi_ip_address(
     match addr_discr {
         0 => {
             let mut octets = [0_u8; 4];
-            for (idx, octet) in octets.iter_mut().enumerate() {
+            for (idx, octet) in octets.iter_mut().enumerate().rev() {
                 *octet = pop_u8_value(&mut cx, &format!("ipv4 octet {idx}"))
                     .map_err(|e| (4, Some(format!("resolve-next-address: {e}"))))?;
             }
@@ -1179,7 +1179,7 @@ fn resolve_wasi_ip_address(
         }
         1 => {
             let mut segments = [0_u16; 8];
-            for (idx, segment) in segments.iter_mut().enumerate() {
+            for (idx, segment) in segments.iter_mut().enumerate().rev() {
                 *segment = pop_u16_value(&mut cx, &format!("ipv6 segment {idx}"))
                     .map_err(|e| (4, Some(format!("resolve-next-address: {e}"))))?;
             }
@@ -1324,9 +1324,10 @@ fn call_tcp_connect(host: &str, port: u16) -> Result<NetResult<u32>, String> {
             return Ok(NetResult::Err(tcp_discr, payload));
         }
 
-        // Success payload is tuple<input-stream, output-stream>
-        let input_stream = pop_u32_value(&mut cx, "tcp.finish-connect input-stream")?;
+        // wit-dylib pushes tuple fields in declaration order onto our LIFO
+        // stack, so the output stream is popped before the input stream.
         let output_stream = pop_u32_value(&mut cx, "tcp.finish-connect output-stream")?;
+        let input_stream = pop_u32_value(&mut cx, "tcp.finish-connect input-stream")?;
 
         let handle = wasi_tcp_insert(WasiTcpConnection {
             socket: socket_handle,
@@ -1372,7 +1373,9 @@ fn call_tcp_read(handle: u32, len: u32) -> Result<NetResult<Vec<u8>>, String> {
         // stream-error variant: 0=last-operation-failed(error), 1=closed
         let stream_err_discr = pop_u32_value(&mut cx, "input-stream.read stream-error")?;
         let (tcp_discr, payload) = match stream_err_discr {
-            1 => map_stream_error_to_tcp(true, None),
+            // A closed input stream is TCP EOF, not an invalid socket handle.
+            // HTTP/1.0 bodies without Content-Length read until this result.
+            1 => return Ok(NetResult::Ok(Vec::new())),
             0 => {
                 let err_handle = pop_u32_value(&mut cx, "input-stream.read error handle")?;
                 let detail = call_wasi_io_error_to_debug_string(wit, err_handle).ok();

@@ -5,6 +5,15 @@ package mcpone:python@0.1.0;
 /// This defines the interface between the host and guest (Python WASM)
 /// for command-style execution.
 world sandbox {
+    /// Expose plain TCP to the runtime's dynamic WIT import table. Imports
+    /// pulled in only by the Preview 1 adapter are not visible to wit-dylib.
+    import wasi:sockets/instance-network@0.2.3;
+    import wasi:sockets/ip-name-lookup@0.2.3;
+    import wasi:sockets/tcp-create-socket@0.2.3;
+    import wasi:sockets/tcp@0.2.3;
+    import wasi:io/streams@0.2.3;
+    import wasi:io/error@0.2.3;
+
     import wasi:cli/environment@0.2.0;
 
     /// TLS networking for secure encrypted connections.
