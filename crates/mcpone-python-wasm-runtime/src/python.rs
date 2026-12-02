@@ -2150,16 +2150,7 @@ class socket:
         self._pending_address = (host, port)
 
         import _mcpone
-        try:
-            result_type, value = _mcpone._mcpone_tcp_connect(host, port)
-        except RuntimeError as e:
-            # Some runtimes may not have wasi:sockets wired yet for TCP.
-            # Keep a placeholder handle so HTTPS can still proceed via tls_upgrade,
-            # which establishes its own TLS connection in the host path.
-            if 'instance-network import not found' in str(e):
-                self._tcp_handle = 0
-                return
-            raise
+        result_type, value = _mcpone._mcpone_tcp_connect(host, port)
 
         if result_type == 0:
             # Success - value is the TCP handle

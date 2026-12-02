@@ -9,6 +9,13 @@ This workspace builds a **custom Python runtime component** (Option B):
   - `wasi:sockets/*` for TCP
   - `mcpone:host-sockets/tls@0.1.0` for TLS
 
+The sandbox world explicitly includes the WASI TCP and stream interfaces so
+that they are available to the interpreter's dynamic import lookup. A missing
+network import fails at connect; it never creates a dummy socket handle.
+Plain TCP receives return empty bytes at EOF, including HTTP/1.0 responses
+whose bodies are delimited by closing the connection. Network access remains
+subject to the host's WASI policy.
+
 ## Crates
 
 - `crates/mcpone-python-runtime` — component linker + WIT world

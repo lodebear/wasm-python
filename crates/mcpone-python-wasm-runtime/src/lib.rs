@@ -1372,7 +1372,9 @@ fn call_tcp_read(handle: u32, len: u32) -> Result<NetResult<Vec<u8>>, String> {
         // stream-error variant: 0=last-operation-failed(error), 1=closed
         let stream_err_discr = pop_u32_value(&mut cx, "input-stream.read stream-error")?;
         let (tcp_discr, payload) = match stream_err_discr {
-            1 => map_stream_error_to_tcp(true, None),
+            // A closed input stream is TCP EOF, not an invalid socket handle.
+            // HTTP/1.0 bodies without Content-Length read until this result.
+            1 => return Ok(NetResult::Ok(Vec::new())),
             0 => {
                 let err_handle = pop_u32_value(&mut cx, "input-stream.read error handle")?;
                 let detail = call_wasi_io_error_to_debug_string(wit, err_handle).ok();
