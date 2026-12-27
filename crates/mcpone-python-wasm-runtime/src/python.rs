@@ -834,6 +834,7 @@ fn _mcpone_tls_close(handle: u32) {
 /// Python signature:
 /// _mcpone_subprocess_run(
 ///     argv: list[str],
+///     env: list[tuple[str, str]],
 ///     cwd: str | None,
 ///     stdin_mode: int,
 ///     stdout_mode: int,
@@ -842,10 +843,11 @@ fn _mcpone_tls_close(handle: u32) {
 ///     timeout: float | None,
 /// ) -> tuple[int, bytes, bytes]
 #[pyfunction]
-#[pyo3(signature = (argv, cwd=None, stdin_mode=0, stdout_mode=0, stderr_mode=0, stdin_data=None, timeout=None))]
+#[pyo3(signature = (argv, env, cwd=None, stdin_mode=0, stdout_mode=0, stderr_mode=0, stdin_data=None, timeout=None))]
 fn _mcpone_subprocess_run(
     py: Python<'_>,
     argv: Vec<String>,
+    env: Vec<(String, String)>,
     cwd: Option<String>,
     stdin_mode: u32,
     stdout_mode: u32,
@@ -855,6 +857,7 @@ fn _mcpone_subprocess_run(
 ) -> PyResult<(i32, Py<PyAny>, Py<PyAny>)> {
     match crate::do_subprocess_run(
         &argv,
+        env,
         cwd.as_deref(),
         stdin_mode,
         stdout_mode,
@@ -2498,6 +2501,7 @@ _subprocess_mcpone.__doc__ = 'Mcpone subprocess shim - host-backed subprocess.ru
 
 exec(compile(r'''
 import _mcpone
+import os as _os
 import shlex as _shlex
 
 PIPE = -1
@@ -2658,6 +2662,7 @@ def run(
     capture_output=False,
     shell=False,
     cwd=None,
+    env=None,
     timeout=None,
     check=False,
     encoding=None,
@@ -2693,9 +2698,19 @@ def run(
     stderr_mode = _stderr_mode(stderr)
     stdin_data = _encode_input(input, text_mode, encoding, errors)
 
+    # An explicit mapping, even an empty one, replaces the inherited environment.
+    child_env = _os.environ if env is None else env
+    entries = [(_os.fsdecode(k), _os.fsdecode(v)) for k, v in child_env.items()]
+    for key, value in entries:
+        if not key or '=' in key:
+            raise ValueError('illegal environment variable name')
+        if '\x00' in key or '\x00' in value:
+            raise ValueError('embedded null byte')
+
     try:
         returncode, stdout_bytes, stderr_bytes = _mcpone._mcpone_subprocess_run(
             argv,
+            entries,
             cwd,
             stdin_mode,
             stdout_mode,
@@ -2783,8 +2798,6 @@ class Popen:
             raise NotImplementedError('executable override is not supported')
         if preexec_fn is not None:
             raise NotImplementedError('preexec_fn is not supported')
-        if env is not None:
-            raise NotImplementedError('custom env is not supported yet')
         if startupinfo is not None:
             raise NotImplementedError('startupinfo is not supported')
         if creationflags != 0:
@@ -2804,6 +2817,8 @@ class Popen:
         self.stderr = stderr
         self.shell = shell
         self.cwd = cwd
+        # The shim defers execution until communicate(). Snapshot at construction.
+        self.env = dict(_os.environ if env is None else env)
         self.universal_newlines = universal_newlines
         self.encoding = encoding
         self.errors = errors
@@ -2820,6 +2835,7 @@ class Popen:
                 stderr=self.stderr,
                 shell=self.shell,
                 cwd=self.cwd,
+                env=self.env,
                 timeout=timeout,
                 input=input,
                 text=self.text,
