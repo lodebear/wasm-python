@@ -24,6 +24,7 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
+mod cli;
 pub mod python;
 
 use std::alloc::Layout;
@@ -1170,7 +1171,7 @@ fn resolve_wasi_ip_address(
     match addr_discr {
         0 => {
             let mut octets = [0_u8; 4];
-            for (idx, octet) in octets.iter_mut().enumerate() {
+            for (idx, octet) in octets.iter_mut().enumerate().rev() {
                 *octet = pop_u8_value(&mut cx, &format!("ipv4 octet {idx}"))
                     .map_err(|e| (4, Some(format!("resolve-next-address: {e}"))))?;
             }
@@ -1178,7 +1179,7 @@ fn resolve_wasi_ip_address(
         }
         1 => {
             let mut segments = [0_u16; 8];
-            for (idx, segment) in segments.iter_mut().enumerate() {
+            for (idx, segment) in segments.iter_mut().enumerate().rev() {
                 *segment = pop_u16_value(&mut cx, &format!("ipv6 segment {idx}"))
                     .map_err(|e| (4, Some(format!("resolve-next-address: {e}"))))?;
             }
@@ -1323,9 +1324,10 @@ fn call_tcp_connect(host: &str, port: u16) -> Result<NetResult<u32>, String> {
             return Ok(NetResult::Err(tcp_discr, payload));
         }
 
-        // Success payload is tuple<input-stream, output-stream>
-        let input_stream = pop_u32_value(&mut cx, "tcp.finish-connect input-stream")?;
+        // wit-dylib pushes tuple fields in declaration order onto our LIFO
+        // stack, so the output stream is popped before the input stream.
         let output_stream = pop_u32_value(&mut cx, "tcp.finish-connect output-stream")?;
+        let input_stream = pop_u32_value(&mut cx, "tcp.finish-connect input-stream")?;
 
         let handle = wasi_tcp_insert(WasiTcpConnection {
             socket: socket_handle,
@@ -1371,7 +1373,9 @@ fn call_tcp_read(handle: u32, len: u32) -> Result<NetResult<Vec<u8>>, String> {
         // stream-error variant: 0=last-operation-failed(error), 1=closed
         let stream_err_discr = pop_u32_value(&mut cx, "input-stream.read stream-error")?;
         let (tcp_discr, payload) = match stream_err_discr {
-            1 => map_stream_error_to_tcp(true, None),
+            // A closed input stream is TCP EOF, not an invalid socket handle.
+            // HTTP/1.0 bodies without Content-Length read until this result.
+            1 => return Ok(NetResult::Ok(Vec::new())),
             0 => {
                 let err_handle = pop_u32_value(&mut cx, "input-stream.read error handle")?;
                 let detail = call_wasi_io_error_to_debug_string(wit, err_handle).ok();
@@ -2333,61 +2337,37 @@ enum HandleExportResult {
     Pending(u32),
 }
 
-fn extract_code_from_python_cli_args(argv: &[String]) -> Result<CliRunInput, String> {
-    if argv.len() == 2 && argv[1] == "-c" {
-        return Err("python wasi:cli/run requires a code string after -c".to_string());
+fn command_initial_directory(wit: &Wit) -> Result<String, String> {
+    let function = get_wasi_import(
+        wit,
+        &["wasi:cli/environment@0.2.0"],
+        "initial-cwd",
+        "command initial directory",
+    )?;
+    let mut call = McponeCall::new();
+    function.call_import_sync(&mut call);
+    let directory = if pop_option_discriminant(&mut call, "initial directory")? {
+        pop_string_value(&mut call, "initial directory")?
+    } else {
+        "/".to_string()
+    };
+    if !std::path::Path::new(&directory).is_absolute() {
+        return Err("command initial directory must be absolute".to_string());
     }
-
-    if argv.len() >= 3 && argv[1] == "-c" {
-        return Ok(CliRunInput {
-            code: argv[2].clone(),
-            filename: None,
-        });
-    }
-
-    if argv.len() >= 2 && !argv[1].starts_with('-') {
-        let path = argv[1].clone();
-        let code = std::fs::read_to_string(&path)
-            .map_err(|err| format!("Failed to read python script '{path}': {err}"))?;
-
-        return Ok(CliRunInput {
-            code,
-            filename: Some(path),
-        });
-    }
-
-    // No -c and no script file: read code from stdin.
-    // Handles both bare `python` and `python -` (explicit stdin marker, used
-    // by shells with heredocs like `python - <<'PY' ... PY`).
-    if argv.len() == 1 || (argv.len() >= 2 && argv[1] == "-") {
-        use std::io::Read;
-        let mut code = String::new();
-        std::io::stdin()
-            .read_to_string(&mut code)
-            .map_err(|err| format!("Failed to read Python code from stdin: {err}"))?;
-        if code.trim().is_empty() {
-            return Err("no input: pass `-c <code>`, a script path, or pipe code to stdin".to_string());
-        }
-        return Ok(CliRunInput {
-            code,
-            filename: Some("<stdin>".to_string()),
-        });
-    }
-
-    Err("python wasi:cli/run currently supports `-c <code>`, `python <script.py>`, or piped stdin".to_string())
-}
-
-#[derive(Debug, Clone)]
-struct CliRunInput {
-    /// Python source code to execute.
-    code: String,
-    /// Optional filename for compile metadata and `__file__`.
-    filename: Option<String>,
+    Ok(directory)
 }
 
 fn handle_wasi_cli_run(wit: Wit, cx: &mut McponeCall) -> HandleExportResult {
+    let cwd = match command_initial_directory(&wit) {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            eprintln!("{error}");
+            cx.stack.push(Value::ResultDiscriminant(false));
+            return HandleExportResult::Complete;
+        }
+    };
     let argv: Vec<String> = std::env::args().collect();
-    let input = match extract_code_from_python_cli_args(&argv) {
+    let input = match cli::CliRunInput::from_args(&argv, std::io::stdin(), &cwd) {
         Ok(input) => input,
         Err(message) => {
             eprintln!("{}", message);
@@ -2396,10 +2376,14 @@ fn handle_wasi_cli_run(wit: Wit, cx: &mut McponeCall) -> HandleExportResult {
         }
     };
 
-    // Delegate to the same execution path used by the execute export.
-    let result = with_wit(wit, || match input.filename.as_deref() {
-        Some(filename) => python::execute_python_with_filename(&input.code, filename),
-        None => python::execute_python(&input.code),
+    let result = with_wit(wit, || {
+        python::execute_python_cli(
+            &input.code,
+            input.filename.as_deref(),
+            &input.argv,
+            &input.path0,
+            &cwd,
+        )
     });
     match result {
         python::ExecuteResult::Complete(output) => {
