@@ -623,7 +623,12 @@ fn add_process_imports(linker: &mut Linker<State>) -> Result<()> {
     process.func_wrap(
         "spawn-with-context",
         |_ctx: wasmtime::StoreContextMut<'_, State>,
-         (_argv, _cwd, _fds): (Vec<String>, String, Vec<ProbeFdBinding>)| {
+         (_argv, _cwd, _fds, _env): (
+            Vec<String>,
+            String,
+            Vec<ProbeFdBinding>,
+            Vec<(String, String)>,
+        )| {
             Ok((Result::<u64, String>::Err(
                 "process execution is not implemented in python-host-probe".into(),
             ),))

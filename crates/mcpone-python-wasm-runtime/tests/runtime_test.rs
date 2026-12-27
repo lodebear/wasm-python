@@ -1747,7 +1747,7 @@ fn add_process_stubs(linker: &mut Linker<State>) -> Result<(), Box<dyn std::erro
     process.func_wrap(
         "spawn-with-context",
         |ctx: wasmtime::StoreContextMut<'_, State>,
-         (argv, cwd, fds): (Vec<String>, String, Vec<FdBinding>)| {
+         (argv, cwd, fds, _env): (Vec<String>, String, Vec<FdBinding>, Vec<(String, String)>)| {
             let workspace = ctx.data().workspace_host.clone();
             let exit_code = match simulate_test_command(&argv, &cwd, workspace.as_path(), &fds) {
                 Ok(code) => code,

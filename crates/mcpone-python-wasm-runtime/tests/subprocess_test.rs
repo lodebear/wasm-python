@@ -255,6 +255,7 @@ fn simulate_command(
     cwd: &str,
     workspace_host: &Path,
     fds: &[FdBinding],
+    env: &[(String, String)],
 ) -> Result<i32, String> {
     let cmd = argv
         .first()
@@ -267,6 +268,11 @@ fn simulate_command(
 
     match cmd {
         "mcpone-test-echo" => stdout = format!("{}\n", argv[1..].join(" ")).into_bytes(),
+        "mcpone-test-env" => {
+            if let Some((_, value)) = env.iter().find(|(key, _)| key == "SAMPLE") {
+                stdout = value.as_bytes().to_vec();
+            }
+        }
         "mcpone-test-cat" => stdout = read_stdin(binding_target(fds, 0), cwd, workspace_host)?,
         "mcpone-test-stderr" => stderr = b"from-stderr\n".to_vec(),
         "mcpone-test-fail" => {
@@ -503,9 +509,9 @@ fn add_process_stubs(linker: &mut Linker<State>) -> Result<(), Box<dyn std::erro
     process.func_wrap(
         "spawn-with-context",
         |ctx: wasmtime::StoreContextMut<'_, State>,
-         (argv, cwd, fds): (Vec<String>, String, Vec<FdBinding>)| {
+         (argv, cwd, fds, env): (Vec<String>, String, Vec<FdBinding>, Vec<(String, String)>)| {
             let workspace = ctx.data().workspace_host.clone();
-            let exit = match simulate_command(&argv, &cwd, workspace.as_path(), &fds) {
+            let exit = match simulate_command(&argv, &cwd, workspace.as_path(), &fds, &env) {
                 Ok(code) => code,
                 Err(msg) => return Ok((Result::<u64, String>::Err(msg),)),
             };
@@ -637,9 +643,19 @@ async fn test_python_subprocess_shim() -> Result<(), Box<dyn std::error::Error>>
         })?;
 
     let code = r#"
-import subprocess
+import os, subprocess
 
 WORKDIR = "/workspace"
+os.environ["SAMPLE"] = "a=b c"
+cmd = ["mcpone-test-env"]
+p = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, cwd=WORKDIR)
+os.environ["SAMPLE"] = "changed"
+assert p.communicate()[0] == "a=b c"
+assert subprocess.check_output(cmd, text=True, cwd=WORKDIR) == "changed"
+assert subprocess.check_output(cmd, text=True, cwd=WORKDIR, env={}) == ""
+assert subprocess.check_output(cmd, text=True, cwd=WORKDIR, env={"SAMPLE": "override"}) == "override"
+del os.environ["SAMPLE"]
+assert subprocess.check_output(cmd, text=True, cwd=WORKDIR) == ""
 
 res = subprocess.run(["mcpone-test-echo", "hello", "world"], capture_output=True, text=True, cwd=WORKDIR)
 assert res.returncode == 0

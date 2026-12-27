@@ -2013,6 +2013,7 @@ fn call_process_spawn_with_context(
     argv: &[String],
     cwd: &str,
     fds: &[ProcessFdBinding],
+    env: Vec<(String, String)>,
 ) -> Result<Result<u64, String>, String> {
     CURRENT_WIT.with(|cell| {
         let wit = cell.borrow();
@@ -2026,7 +2027,12 @@ fn call_process_spawn_with_context(
 
         let mut cx = McponeCall::new();
 
-        // Params are (argv, cwd, fds), push in reverse order.
+        // Push parameters and each (name, value) pair in reverse stack order.
+        cx.stack.push(Value::ListArg(
+            env.into_iter()
+                .map(|(name, value)| vec![Value::String(value), Value::String(name)])
+                .collect(),
+        ));
         cx.stack.push(encode_fd_bindings_arg(fds));
         cx.push_string(cwd.to_string());
         cx.stack.push(encode_string_list_arg(argv));
@@ -2178,6 +2184,7 @@ fn wait_for_child(child_handle: u64, timeout_secs: Option<f64>) -> Result<i32, S
 /// - 3 = stderr->stdout only (for stderr mode)
 pub fn do_subprocess_run(
     argv: &[String],
+    env: Vec<(String, String)>,
     cwd: Option<&str>,
     stdin_mode_raw: u32,
     stdout_mode_raw: u32,
@@ -2277,7 +2284,7 @@ pub fn do_subprocess_run(
         },
     ];
 
-    let child_handle = match call_process_spawn_with_context(argv, &working_dir, &bindings)? {
+    let child_handle = match call_process_spawn_with_context(argv, &working_dir, &bindings, env)? {
         Ok(handle) => handle,
         Err(msg) => return Err(format!("spawn-with-context failed: {msg}")),
     };

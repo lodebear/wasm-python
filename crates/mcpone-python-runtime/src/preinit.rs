@@ -806,7 +806,12 @@ fn add_process_stubs(linker: &mut Linker<PreInitCtx>) -> Result<()> {
     process_instance.func_wrap(
         "spawn-with-context",
         |_ctx: wasmtime::StoreContextMut<'_, PreInitCtx>,
-         (_argv, _cwd, _fds): (Vec<String>, String, Vec<PreInitFdBinding>)| {
+         (_argv, _cwd, _fds, _env): (
+            Vec<String>,
+            String,
+            Vec<PreInitFdBinding>,
+            Vec<(String, String)>,
+        )| {
             Ok((Result::<u64, String>::Err(
                 "process execution not available during pre-init".into(),
             ),))
