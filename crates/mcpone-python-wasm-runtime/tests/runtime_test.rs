@@ -446,6 +446,31 @@ async fn setup_execute() -> Result<
 }
 
 #[tokio::test]
+async fn test_plain_tcp_reports_permission_denial() -> Result<(), Box<dyn std::error::Error>> {
+    // setup_execute grants no network access. This must reach the WASI policy
+    // check rather than fabricate handle 0 when the dynamic import is missing.
+    let (mut store, _instance, execute) = setup_execute().await?;
+    let code = r#"
+import socket
+try:
+    socket.create_connection(('127.0.0.1', 9))
+except OSError as error:
+    message = str(error)
+    assert 'not-permitted' in message, message
+    assert 'invalid-handle' not in message, message
+    print('plain TCP permission denial passed')
+else:
+    raise AssertionError('ungranted connection was accepted')
+"#;
+    let (result,) = execute.call_async(&mut store, (code.to_string(),)).await?;
+    execute.post_return_async(&mut store).await?;
+    let output = result.expect("plain TCP must report the policy denial");
+    assert_eq!(output.stdout.trim(), "plain TCP permission denial passed");
+    assert!(output.stderr.is_empty(), "{}", output.stderr);
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_default_text_encoding() -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, _instance, execute) = setup_execute().await?;
     let code = r#"
